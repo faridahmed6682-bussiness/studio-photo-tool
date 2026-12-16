@@ -1,8 +1,9 @@
 # Photo Enhance PWA — ছবি সুন্দর করুন · ফটো স্টুডিও
 
-Standalone, installable, offline photo enhancer + photo-studio shop tool.
-No API key, no server upload, no external CDN — everything runs on the
-phone in `<canvas>`. Bengali-first UI.
+Standalone, installable photo enhancer + photo-studio shop tool.
+No API key, no server upload — the photo never leaves the phone.
+Bengali-first UI. Background removal is AI (remove.bg-style) running
+in the browser; everything else runs offline in `<canvas>`.
 
 ## Features
 
@@ -20,10 +21,14 @@ phone in `<canvas>`. Bengali-first UI.
   (236×295), Visa 51×51mm / 2×2in (600×600), 4R 4×6in (1200×1800), 5R 5×7in (1500×2100)
 - Crop with face-guide overlay (head oval + eye line), zoom / left-right /
   up-down sliders, or drag the photo directly
-- **Background remove (one click):** corner/edge color sampling + edge
-  flood-fill + tolerance + feather + despill → transparent PNG with
-  checkerboard preview. Honest label: works best on a plain background.
-  Tap-to-sample the background color from the photo is also available.
+- **AI background remove (one click, remove.bg-style):** ISNet model
+  (`@imgly/background-removal`, `isnet_fp16`) runs in the browser —
+  HD transparent PNG, hair-level edges, any background. First use
+  downloads the model (~80 MB) once; the service worker caches it, so
+  repeat use is offline. The photo is never uploaded. If the model
+  cannot load (no internet on first use), an honest plain-background
+  flood-fill fallback (corner sampling + tolerance/feather/despill)
+  is used and labelled in the UI.
 - **One-tap background replace presets:** white, light blue, blue, red, grey,
   gradient studio, office backdrop, nature backdrop (office/nature/gradient
   are drawn locally — no external images), custom color, custom image upload
@@ -62,3 +67,9 @@ To use on a phone, host this folder on any static HTTPS host
 Android, then tap **Install / ইনস্টল করুন** (or ⋮ → "Add to Home screen").
 On iPhone Safari: Share → "Add to Home Screen".
 After the first load it works fully offline.
+
+
+## Licence note
+
+AI background removal uses `@imgly/background-removal` (AGPL-3.0),
+loaded unmodified from CDN; this PWA's source is public in this repo.
