@@ -902,6 +902,7 @@ els.faceGuideToggle.addEventListener('change', renderPreview);
 /* ---------- AI background removal (remove.bg-style, in-browser) ---------- */
 const AI_CDN = 'https://cdn.jsdelivr.net/npm/@imgly/background-removal@1.7.0/+esm';
 let aiModulePromise = null;
+let aiRunPromise = null;
 function canvasToBlob(canvas, type) {
   return new Promise((resolve, reject) =>
     canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('toBlob failed'))), type));
@@ -909,9 +910,14 @@ function canvasToBlob(canvas, type) {
 /* One click: download model once (~80 MB, cached after), run ISNet on the
    HD (max 3000px) rotated frame, keep the alpha cutout as the mask.
    Returns true on success; on failure the flood-fill fallback stays. */
-async function ensureAiMask() {
-  if (state.aiMask) return true;
-  if (state.aiBusy || !state.image) return false;
+function ensureAiMask() {
+  if (state.aiMask) return Promise.resolve(true);
+  if (aiRunPromise) return aiRunPromise; /* dedupe: downloads await same run */
+  if (!state.image) return Promise.resolve(false);
+  aiRunPromise = runAiMask().finally(() => { aiRunPromise = null; });
+  return aiRunPromise;
+}
+async function runAiMask() {
   state.aiBusy = true;
   const btn = $('bgRemoveBtn');
   btn.disabled = true;
@@ -1179,9 +1185,13 @@ function withBusy(btnIds, build) {
   const btns = btnIds.map($);
   btns.forEach((b) => { b.disabled = true; });
   els.status.textContent = '⏳ তৈরি হচ্ছে… · Preparing…';
-  setTimeout(() => {
-    try { build(); }
-    catch (err) { els.status.textContent = '⚠️ তৈরি করা যায়নি · Could not prepare that image.'; }
+  setTimeout(async () => {
+    try {
+      /* Never silently download the flood-fill fallback while AI is
+         still running or not yet started for a chosen background. */
+      if (state.studio.bgMode !== 'none' && !state.aiMask) await ensureAiMask();
+      build();
+    } catch (err) { els.status.textContent = '⚠️ তৈরি করা যায়নি · Could not prepare that image.'; }
     btns.forEach((b) => { b.disabled = false; });
   }, 30);
 }
