@@ -1,0 +1,64 @@
+# Photo Enhance PWA — ছবি সুন্দর করুন · ফটো স্টুডিও
+
+Standalone, installable, offline photo enhancer + photo-studio shop tool.
+No API key, no server upload, no external CDN — everything runs on the
+phone in `<canvas>`. Bengali-first UI.
+
+## Features
+
+### Enhance (original, unchanged)
+- Upload from gallery / camera (`capture="environment"`), drag & drop, paste
+- One-tap Auto enhance on load; presets: Auto, Professional/Product, Portrait, Vivid, Soft, Original
+- Auto levels (per-channel histogram stretch), brightness, contrast, saturation,
+  sharpness (convolution), clarity (midtone curve, via presets)
+- Before/after compare slider, rotate left/right, reset
+- Download full-resolution JPG (quality 0.92) or PNG
+- Safety caps: max 25 MB file / 50 megapixels, with a Bengali message
+
+### Photo Studio (ফটো স্টুডিও tab)
+- **Passport / ID sizes (300 dpi):** Passport 35×45mm (413×531), Stamp 20×25mm
+  (236×295), Visa 51×51mm / 2×2in (600×600), 4R 4×6in (1200×1800), 5R 5×7in (1500×2100)
+- Crop with face-guide overlay (head oval + eye line), zoom / left-right /
+  up-down sliders, or drag the photo directly
+- **Background remove (one click):** corner/edge color sampling + edge
+  flood-fill + tolerance + feather + despill → transparent PNG with
+  checkerboard preview. Honest label: works best on a plain background.
+  Tap-to-sample the background color from the photo is also available.
+- **One-tap background replace presets:** white, light blue, blue, red, grey,
+  gradient studio, office backdrop, nature backdrop (office/nature/gradient
+  are drawn locally — no external images), custom color, custom image upload
+- **Dress / clothing color change:** tap the dress to pick its color, then
+  one-tap target swatches (or custom color); hue-shift with tolerance slider,
+  shading/luminance preserved, approximate skin-tone protection
+- **Print sheet:** A4 (2480×3508 @300dpi) and 4×6 landscape (1800×1200,
+  8 passport copies) with 4/8/12/16/24/30 copies (capped at what fits at
+  true size, with a note), dashed cut guides, sheet preview, JPG/PNG download.
+  Photos are rotated on the sheet only when that fits more copies (e.g. 4R on A4).
+- Single-photo download at exact print size (JPG flattens transparency to white)
+
+## Files
+- `index.html` — UI shell (apple touch icon/meta included); status line sits
+  outside both sections so upload errors are visible
+- `style.css` — mobile-first styles, checkerboard + face-guide + swatches
+- `app.js` — all logic; pure pixel/layout functions between `PURE-START` /
+  `PURE-END` markers are DOM-free and unit-testable in Node
+- `manifest.webmanifest` — name/short_name, standalone, theme/background, 192+512 icons (any + maskable)
+- `sw.js` — service worker `photo-enhance-v3`: deletes only `photo-enhance-*`
+  caches, matches only its own cache, runtime-caches only its own static
+  assets, stale-while-revalidate for HTML/JS/CSS/manifest, cache-first icons
+- `icons/` — generated with Python PIL (192, 512, maskable 192/512, apple-touch 180)
+
+## Run / install
+Service workers + install prompt need HTTPS (or localhost):
+
+```bash
+cd photo-enhance-pwa
+python3 -m http.server 8080
+# open http://localhost:8080
+```
+
+To use on a phone, host this folder on any static HTTPS host
+(e.g. GitHub Pages / Netlify / Render static), open the URL in Chrome on
+Android, then tap **Install / ইনস্টল করুন** (or ⋮ → "Add to Home screen").
+On iPhone Safari: Share → "Add to Home Screen".
+After the first load it works fully offline.
