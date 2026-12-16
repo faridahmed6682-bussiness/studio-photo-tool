@@ -728,7 +728,7 @@ function updateStudioInfo() {
       (st.bgMode === 'transparent' ? 'PNG-তে স্বচ্ছ ব্যাকগ্রাউন্ড থাকবে; JPG-তে সাদা হবে' : 'প্রিন্ট-রেডি সাইজ')
     : ((st.bgMode !== 'none' || st.dressPicked)
         ? 'ব্যাকগ্রাউন্ড/রঙের কাজসহ সর্বোচ্চ 4000px · Max 4000px with background/color ops'
-        : 'পুরো সাইজে ডাউনলোড হবে · Full resolution') +
+        : 'সর্বোচ্চ 4000px সাইজে ডাউনলোড হবে · Max 4000px') +
       (st.bgMode === 'transparent' ? ' · PNG-তে স্বচ্ছ ব্যাকগ্রাউন্ড থাকবে; JPG-তে সাদা হবে' : '');
   els.compareHint.textContent = st.mode === 'studio'
     ? 'ছবি টেনে জায়গা ঠিক করুন, জুম স্লাইডার টানুন · Drag photo to position, use zoom slider'
@@ -1089,7 +1089,7 @@ function downloadSingle(format) {
       canvas = buildPhoto(4000, false).canvas;
       suffix = '-enhanced';
     } else {
-      canvas = buildPhoto(0, false).canvas; /* full resolution */
+      canvas = buildPhoto(4000, false).canvas; /* capped 4000px: 50MP full-res OOMs 4GB phones */
       suffix = '-enhanced';
     }
     if (st.bgMode === 'transparent') suffix += '-transparent';
