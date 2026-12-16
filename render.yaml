@@ -1,0 +1,9 @@
+# Render Blueprint — Photo Studio PWA as its own Static Site (free).
+# Dashboard: New > Blueprint > connect faridahmed6682-bussiness/studio-photo-tool
+services:
+  - type: web
+    name: studio-photo-tool
+    runtime: static
+    plan: free
+    buildCommand: echo "static PWA, no build"
+    staticPublishPath: .
