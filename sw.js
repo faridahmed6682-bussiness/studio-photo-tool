@@ -1,7 +1,7 @@
 /* Photo Enhance + Photo Studio service worker — offline, cache-first for
    icons, stale-while-revalidate for html/js/css/manifest so updates land
    without a hard refresh. Only this app's own cache + static assets. */
-const CACHE = 'photo-enhance-v4';
+const CACHE = 'photo-enhance-v5';
 const AI_CACHE = 'photo-enhance-ai-v1'; /* AI model + CDN library, cache-first */
 const AI_HOSTS = new Set(['cdn.jsdelivr.net', 'staticimgly.com']);
 const CACHE_PREFIX = 'photo-enhance-';

@@ -28,7 +28,13 @@ in the browser; everything else runs offline in `<canvas>`.
   repeat use is offline. The photo is never uploaded. If the model
   cannot load (no internet on first use), an honest plain-background
   flood-fill fallback (corner sampling + tolerance/feather/despill)
-  is used and labelled in the UI.
+  is used and labelled in the UI. While AI loads the ORIGINAL photo is
+  shown — the fallback never masquerades as the AI result. AI input is
+  padded with the sampled background color (close-up faces filling the
+  frame otherwise lose forehead/hair), and the mask is refined
+  (hole-fill, interior skin/hair rescue, speckle removal, halo kill);
+  the fallback itself never eats skin and cannot flood across a strong
+  edge. Regression tests: `node test/bg-refine.test.js`.
 - **One-tap background replace presets:** white, light blue, blue, red, grey,
   gradient studio, office backdrop, nature backdrop (office/nature/gradient
   are drawn locally — no external images), custom color, custom image upload
@@ -48,7 +54,7 @@ in the browser; everything else runs offline in `<canvas>`.
 - `app.js` — all logic; pure pixel/layout functions between `PURE-START` /
   `PURE-END` markers are DOM-free and unit-testable in Node
 - `manifest.webmanifest` — name/short_name, standalone, theme/background, 192+512 icons (any + maskable)
-- `sw.js` — service worker `photo-enhance-v3`: deletes only `photo-enhance-*`
+- `sw.js` — service worker `photo-enhance-v5`: deletes only `photo-enhance-*`
   caches, matches only its own cache, runtime-caches only its own static
   assets, stale-while-revalidate for HTML/JS/CSS/manifest, cache-first icons
 - `icons/` — generated with Python PIL (192, 512, maskable 192/512, apple-touch 180)

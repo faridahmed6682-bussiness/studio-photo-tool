@@ -99,11 +99,19 @@ function sampleCornerColor(data, w, h) {
     }
     return [r / n, g / n, b / n];
   });
-  const med = (ch) => {
-    const v = avgs.map((a) => a[ch]).sort((a, b) => a - b);
-    return (v[1] + v[2]) / 2;
-  };
-  return { r: med(0), g: med(1), b: med(2) };
+  /* Closest pair of corners wins: wall corners agree with each other,
+     while hair/shoulder corners in a close-up do not. (Per-channel
+     median could synthesize a color present in no corner.) */
+  let best = [0, 1], bestDist = Infinity;
+  for (let a = 0; a < 4; a++) for (let b = a + 1; b < 4; b++) {
+    const d = colorDist(avgs[a][0], avgs[a][1], avgs[a][2],
+                        avgs[b][0], avgs[b][1], avgs[b][2]);
+    if (d < bestDist) { bestDist = d; best = [a, b]; }
+  }
+  const [a, b] = best;
+  return { r: (avgs[a][0] + avgs[b][0]) / 2,
+           g: (avgs[a][1] + avgs[b][1]) / 2,
+           b: (avgs[a][2] + avgs[b][2]) / 2 };
 }
 
 function blurAlpha(alpha, w, h, radius) {
@@ -136,28 +144,46 @@ function blurAlpha(alpha, w, h, radius) {
    CONNECTED to the image edge become transparent, so a white shirt in the
    middle survives a white-wall removal. tolerance 0..100, feather px. */
 function computeBgAlpha(data, w, h, sample, tolerance, feather) {
-  const thresh = 8 + tolerance * 1.55; /* 30 -> ~55 weighted distance */
-  const isBgColor = (idx) => {
+  /* 30 -> 33 weighted distance. The old 30 -> ~55 ate foreheads/hair:
+     skin and dark hair are within 55 of many plain walls. */
+  const thresh = 6 + tolerance * 0.9;
+  const isBgColor = (idx, parent) => {
     const i = idx * 4;
-    return colorDist(data[i], data[i + 1], data[i + 2], sample.r, sample.g, sample.b) <= thresh;
+    const distSample = colorDist(data[i], data[i + 1], data[i + 2], sample.r, sample.g, sample.b);
+    /* Never eat skin (incl. pale foreheads): this is a studio tool.
+       Pixels essentially identical to the wall sample still flood, so a
+       beige wall does not block its own removal. */
+    if (distSample > 12 && isSkinToneLoose(data[i], data[i + 1], data[i + 2])) return false;
+    if (distSample > thresh) return false;
+    /* Gradient barrier: the flood may not jump across a strong edge
+       (wall -> hair/forehead) even if both sides match the sample. */
+    if (parent >= 0) {
+      const p = parent * 4;
+      if (colorDist(data[i], data[i + 1], data[i + 2], data[p], data[p + 1], data[p + 2]) > 20) return false;
+    }
+    return true;
   };
   const visited = new Uint8Array(w * h);
   const stack = new Int32Array(w * h);
   let sp = 0;
-  const seed = (idx) => { if (!visited[idx] && isBgColor(idx)) { visited[idx] = 1; stack[sp++] = idx; } };
-  for (let x = 0; x < w; x++) { seed(x); seed((h - 1) * w + x); }
-  for (let y = 0; y < h; y++) { seed(y * w); seed(y * w + w - 1); }
+  const seed = (idx, parent) => {
+    if (!visited[idx] && isBgColor(idx, parent)) { visited[idx] = 1; stack[sp++] = idx; }
+  };
+  for (let x = 0; x < w; x++) { seed(x, -1); seed((h - 1) * w + x, -1); }
+  for (let y = 0; y < h; y++) { seed(y * w, -1); seed(y * w + w - 1, -1); }
   while (sp > 0) {
     const idx = stack[--sp];
     const x = idx % w, y = (idx / w) | 0;
-    if (x > 0) seed(idx - 1);
-    if (x < w - 1) seed(idx + 1);
-    if (y > 0) seed(idx - w);
-    if (y < h - 1) seed(idx + w);
+    if (x > 0) seed(idx - 1, idx);
+    if (x < w - 1) seed(idx + 1, idx);
+    if (y > 0) seed(idx - w, idx);
+    if (y < h - 1) seed(idx + w, idx);
   }
   let alpha = new Uint8ClampedArray(w * h);
   for (let i = 0; i < w * h; i++) alpha[i] = visited[i] ? 0 : 255;
   alpha = blurAlpha(alpha, w, h, feather);
+  /* Tighten the feathered edge so it does not look ragged/haloed. */
+  for (let i = 0; i < w * h; i++) alpha[i] = clamp255((alpha[i] - 64) * 2);
   return alpha;
 }
 
@@ -186,6 +212,18 @@ function isSkinTone(r, g, b) {
   const hsl = rgbToHsl(r, g, b);
   return hsl.h >= 4 && hsl.h <= 48 && hsl.s >= 0.12 && hsl.s <= 0.62 &&
          hsl.l >= 0.22 && hsl.l <= 0.88;
+}
+
+/* Looser skin test for background paths: catches pale foreheads
+   (250,235,225) that isSkinTone's lightness cap misses. Dress recolor
+   keeps the stricter isSkinTone. */
+function isSkinToneLoose(r, g, b) {
+  if (isSkinTone(r, g, b)) return true;
+  if (!(r >= g && g >= b)) return false;
+  const spread = r - b;
+  if (spread < 8 || spread > 110 || r < 90) return false;
+  const hsl = rgbToHsl(r, g, b);
+  return hsl.h >= 5 && hsl.h <= 52 && hsl.l >= 0.3 && hsl.l <= 0.97;
 }
 
 /* Hue-shift pixels whose color is similar to `picked` toward `target`,
@@ -291,6 +329,167 @@ function sheetLayout(sheetW, sheetH, photoW, photoH, copies, margin, gap) {
   /* Rotate only when it genuinely fits more copies (never sideways for looks). */
   return turned.count > normal.count ? turned : normal;
 }
+/* Refine an AI (ISNet) alpha mask against the original pixels.
+   Close-up portraits are ISNet's weak case: it can punch a transparent
+   hole in the forehead and shave the hairline (user screenshot
+   2026-12-16). Fixes, in order:
+   1. alpha levels — kill the faint halo fringe, firm up the subject;
+   2. fill transparent holes fully enclosed by the subject (forehead);
+   3. drop tiny opaque speckles floating in the background;
+   4. skin/hair rescue — a transparent skin-tone or dark-hair pixel that
+      is mostly surrounded by subject is subject, not background
+      (restores a shaved hairline/forehead edge), two growing passes;
+   5. 1px blur + mild levels so the edge is smooth, not stair-stepped.
+   rgb = original RGBA data, alphaIn = model alpha per pixel. */
+function refineAiAlpha(rgb, alphaIn, w, h, sample) {
+  /* Pixels matching the sampled background are wall, never rescued —
+     a beige wall passes skin tests and would grow a fringe otherwise. */
+  const isBgMatch = (idx) => {
+    if (!sample) return false;
+    const i = idx * 4;
+    return colorDist(rgb[i], rgb[i + 1], rgb[i + 2],
+                     sample.r, sample.g, sample.b) <= 12;
+  };
+  const n = w * h;
+  const alpha = new Uint8ClampedArray(n);
+  for (let i = 0; i < n; i++) {
+    const a = alphaIn[i];
+    alpha[i] = a < 14 ? 0 : a > 242 ? 255 : ((a - 14) * 255 / 228);
+  }
+  const stack = new Int32Array(n);
+  /* 2. enclosed-hole fill: flood the transparent area from the border;
+     transparent pixels the flood cannot reach are inside the subject. */
+  {
+    const seen = new Uint8Array(n);
+    let sp = 0;
+    const seed = (idx) => {
+      if (!seen[idx] && alpha[idx] < 128) { seen[idx] = 1; stack[sp++] = idx; }
+    };
+    for (let x = 0; x < w; x++) { seed(x); seed((h - 1) * w + x); }
+    for (let y = 0; y < h; y++) { seed(y * w); seed(y * w + w - 1); }
+    while (sp > 0) {
+      const idx = stack[--sp];
+      const x = idx % w, y = (idx / w) | 0;
+      if (x > 0) seed(idx - 1);
+      if (x < w - 1) seed(idx + 1);
+      if (y > 0) seed(idx - w);
+      if (y < h - 1) seed(idx + w);
+    }
+    for (let i = 0; i < n; i++) if (!seen[i] && alpha[i] < 128 && !isBgMatch(i)) alpha[i] = 255;
+  }
+  /* 3. speckle removal: opaque islands under 0.08% of the frame. */
+  {
+    const seen = new Uint8Array(n);
+    const members = new Int32Array(n);
+    const minIsland = Math.max(48, Math.round(n * 0.0008));
+    for (let start = 0; start < n; start++) {
+      if (seen[start] || alpha[start] < 128) continue;
+      let sp = 0, size = 0;
+      seen[start] = 1; stack[sp++] = start;
+      while (sp > 0) {
+        const idx = stack[--sp];
+        members[size++] = idx;
+        const x = idx % w, y = (idx / w) | 0;
+        if (x > 0 && !seen[idx - 1] && alpha[idx - 1] >= 128) { seen[idx - 1] = 1; stack[sp++] = idx - 1; }
+        if (x < w - 1 && !seen[idx + 1] && alpha[idx + 1] >= 128) { seen[idx + 1] = 1; stack[sp++] = idx + 1; }
+        if (y > 0 && !seen[idx - w] && alpha[idx - w] >= 128) { seen[idx - w] = 1; stack[sp++] = idx - w; }
+        if (y < h - 1 && !seen[idx + w] && alpha[idx + w] >= 128) { seen[idx + w] = 1; stack[sp++] = idx + w; }
+      }
+      if (size < minIsland) for (let k = 0; k < size; k++) alpha[members[k]] = 0;
+    }
+  }
+  /* 3b. interior skin/hair fill: a transparent skin/hair pixel lying
+     BETWEEN opaque subject pixels on its row or column is inside the
+     person (a shaved forehead/hairline), not background. Gap-capped so
+     background between two separate subjects is not filled. */
+  {
+    const isPersonPixel = (idx) => {
+      const i = idx * 4;
+      const r = rgb[i], g = rgb[i + 1], b = rgb[i + 2];
+      if (isBgMatch(idx)) return false;
+      return isSkinToneLoose(r, g, b) ||
+        (r < 92 && g < 92 && b < 92 && (Math.max(r, g, b) - Math.min(r, g, b)) < 48);
+    };
+    const yLimit0 = Math.round(h * 0.78);
+    for (let y = 0; y < yLimit0; y++) {
+      let left = -1, right = -1;
+      for (let x = 0; x < w; x++) if (alpha[y * w + x] >= 128) { if (left < 0) left = x; right = x; }
+      if (left < 0 || right - left > w * 0.92) continue;
+      let gapStart = -1;
+      for (let x = left; x <= right; x++) {
+        const idx = y * w + x;
+        if (alpha[idx] < 128) { if (gapStart < 0) gapStart = x; }
+        else if (gapStart >= 0) {
+          if (x - gapStart <= w * 0.45) {
+            for (let gx = gapStart; gx < x; gx++) {
+              if (isPersonPixel(y * w + gx)) alpha[y * w + gx] = 255;
+            }
+          }
+          gapStart = -1;
+        }
+      }
+    }
+    for (let x = 0; x < w; x++) {
+      let top = -1, bottom = -1;
+      for (let y = 0; y < yLimit0; y++) if (alpha[y * w + x] >= 128) { if (top < 0) top = y; bottom = y; }
+      if (top < 0) continue;
+      let gapStart = -1;
+      for (let y = top; y <= bottom; y++) {
+        const idx = y * w + x;
+        if (alpha[idx] < 128) { if (gapStart < 0) gapStart = y; }
+        else if (gapStart >= 0) {
+          if (y - gapStart <= h * 0.45) {
+            for (let gy = gapStart; gy < y; gy++) {
+              if (isPersonPixel(gy * w + x)) alpha[gy * w + x] = 255;
+            }
+          }
+          gapStart = -1;
+        }
+      }
+    }
+  }
+  /* 4. skin/hair rescue via an integral image of opaque coverage. */
+  const radius = Math.max(4, Math.round(Math.min(w, h) * 0.012));
+  const yLimit = Math.round(h * 0.78);
+  const xLo = Math.round(w * 0.03), xHi = Math.round(w * 0.97);
+  for (let pass = 0; pass < 2; pass++) {
+    const integral = new Uint32Array((w + 1) * (h + 1));
+    for (let y = 0; y < h; y++) {
+      let rowSum = 0;
+      for (let x = 0; x < w; x++) {
+        if (alpha[y * w + x] >= 128) rowSum++;
+        integral[(y + 1) * (w + 1) + x + 1] =
+          integral[y * (w + 1) + x + 1] + rowSum;
+      }
+    }
+    const opaqueIn = (x0, y0, x1, y1) =>
+      integral[y1 * (w + 1) + x1] - integral[y0 * (w + 1) + x1] -
+      integral[y1 * (w + 1) + x0] + integral[y0 * (w + 1) + x0];
+    let rescued = 0;
+    for (let y = 0; y < yLimit; y++) {
+      for (let x = xLo; x < xHi; x++) {
+        const idx = y * w + x;
+        if (alpha[idx] >= 128) continue;
+        const i = idx * 4;
+        const r = rgb[i], g = rgb[i + 1], b = rgb[i + 2];
+        const darkHair = r < 92 && g < 92 && b < 92 &&
+          (Math.max(r, g, b) - Math.min(r, g, b)) < 48;
+        if (isBgMatch(idx)) continue;
+        if (!darkHair && !isSkinToneLoose(r, g, b)) continue;
+        const x0 = Math.max(0, x - radius), x1 = Math.min(w, x + radius + 1);
+        const y0 = Math.max(0, y - radius), y1 = Math.min(h, y + radius + 1);
+        if (opaqueIn(x0, y0, x1, y1) > 0.32 * (x1 - x0) * (y1 - y0)) {
+          alpha[idx] = 255; rescued++;
+        }
+      }
+    }
+    if (!rescued) break;
+  }
+  /* 5. smooth + firm the edge. */
+  const smooth = blurAlpha(alpha, w, h, 1);
+  for (let i = 0; i < n; i++) smooth[i] = clamp255((smooth[i] - 38) * 255 / 179);
+  return smooth;
+}
 /* ================= PURE-END ================= */
 
 const BG_PRESETS = [
@@ -343,6 +542,7 @@ const state = {
   image: null, width: 0, height: 0, name: 'photo', rotation: 0,
   aiMask: null, /* AI cutout canvas (alpha = subject), rotated-frame coords */
   aiBusy: false,
+  aiFailed: false, /* true only after AI actually failed: fallback may show */
   settings: { brightness: 0, contrast: 0, saturation: 0, sharpness: 0, clarity: 0, autoLevels: false },
   studio: {
     mode: 'enhance', sizeId: 'passport',
@@ -410,6 +610,7 @@ async function loadFile(file) {
     state.name = (file.name || 'photo').replace(/\.[^.]+$/, '') || 'photo';
     state.rotation = 0;
     state.aiMask = null;
+    state.aiFailed = false;
     state.studio.dressPicked = null;
     state.studio.bgSample = null;
     state.studio.pickMode = null;
@@ -424,6 +625,7 @@ async function loadFile(file) {
     els.compare.value = 50;
     updateCompare();
     applyPreset(PRESETS[0]); /* one-tap Auto enhance right away */
+    if (state.studio.bgMode !== 'none') ensureAiMask(true);
     els.status.textContent = '✅ অটো এনহ্যান্স হয়ে গেছে — স্টাইল বদলাতে, বা ফটো স্টুডিও ট্যাবে পাসপোর্ট ছবি বানাতে পারেন।';
     els.editor.scrollIntoView({ behavior: 'smooth', block: 'start' });
   } catch (err) {
@@ -592,7 +794,11 @@ function drawBackdrop(ctx, w, h) {
    this canvas, which may be a studio crop of the enhanced base. */
 function applyColorOps(canvas, frame) {
   const st = state.studio;
-  const needBg = st.bgMode !== 'none';
+  /* While AI is still loading/running, show the ORIGINAL photo — never
+     the rough flood-fill fallback. Showing the fallback first is what
+     made the user see a cut-up face (screenshot 2026-12-16); the
+     fallback is only for when AI genuinely failed (aiFailed). */
+  const needBg = st.bgMode !== 'none' && (!!state.aiMask || state.aiFailed);
   if (!needBg && !st.dressPicked) return canvas;
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
   if (needBg && state.aiMask) {
@@ -623,7 +829,8 @@ function applyColorOps(canvas, frame) {
       const sample = st.bgSample ||
         sampleCornerColor(imageData.data, canvas.width, canvas.height);
       applyBgRemoveToData(imageData.data, canvas.width, canvas.height,
-                          sample, st.bgTolerance, st.bgFeather);
+                          sample, st.bgTolerance,
+                          Math.round(st.bgFeather * canvas.width / 900));
     }
     if (st.dressPicked) {
       recolorDressData(imageData.data, canvas.width, canvas.height,
@@ -846,10 +1053,12 @@ els.autoLevels.addEventListener('change', () => {
 els.compare.addEventListener('input', updateCompare);
 function rotateBy(deg) {
   state.rotation = (state.rotation + deg) % 360;
-  if (state.aiMask) { /* mask is in the old rotated frame */
+  if (state.aiMask || state.aiFailed) { /* mask is in the old rotated frame */
     state.aiMask = null;
+    state.aiFailed = false;
     if (state.studio.bgMode !== 'none') {
-      els.status.textContent = '🔄 ছবি ঘোরানো হয়েছে — ব্যাকগ্রাউন্ডের জন্য আবার AI বাটনে ট্যাপ করুন।';
+      els.status.textContent = '🔄 ছবি ঘোরানো হয়েছে — AI আবার ব্যাকগ্রাউন্ড মুছছে…';
+      ensureAiMask(true);
     }
   }
   renderPreview();
@@ -910,26 +1119,59 @@ function canvasToBlob(canvas, type) {
 /* One click: download model once (~80 MB, cached after), run ISNet on the
    HD (max 3000px) rotated frame, keep the alpha cutout as the mask.
    Returns true on success; on failure the flood-fill fallback stays. */
-function ensureAiMask() {
+let aiRunKey = null;
+function ensureAiMask(force) {
   if (state.aiMask) return Promise.resolve(true);
-  if (aiRunPromise) return aiRunPromise; /* dedupe: downloads await same run */
   if (!state.image) return Promise.resolve(false);
-  aiRunPromise = runAiMask().finally(() => { aiRunPromise = null; });
+  /* After a failure, only an explicit AI/preset tap retries — downloads
+     must not re-attempt the model load every time. */
+  if (state.aiFailed && !force) return Promise.resolve(false);
+  if (aiRunPromise) {
+    if (aiRunKey && aiRunKey.image === state.image &&
+        aiRunKey.rotation === state.rotation) return aiRunPromise;
+    /* Stale run for another photo/rotation: wait it out, then rerun. */
+    return aiRunPromise.then(() => ensureAiMask(force));
+  }
+  aiRunKey = { image: state.image, rotation: state.rotation };
+  aiRunPromise = runAiMask().finally(() => { aiRunPromise = null; aiRunKey = null; });
   return aiRunPromise;
 }
+/* Pad the AI input with the sampled background color. A face filling
+   the whole frame is off-distribution for ISNet (forehead/hair get
+   classified as background); ~14% border shrinks the subject into a
+   normal framing. Corner color, not white/black (fake boundary) and
+   not edge-replicate (extends hair/scarf outward). */
+function padForAi(src) {
+  const padX = Math.round(src.width * 0.14);
+  const padY = Math.round(src.height * 0.14);
+  const sctx = src.getContext('2d', { willReadFrequently: true });
+  const sample = sampleCornerColor(
+    sctx.getImageData(0, 0, src.width, src.height).data, src.width, src.height);
+  const canvas = document.createElement('canvas');
+  canvas.width = src.width + padX * 2;
+  canvas.height = src.height + padY * 2;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = rgbToHex(sample);
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(src, padX, padY);
+  return { canvas, padX, padY, sample };
+}
+
 async function runAiMask() {
   state.aiBusy = true;
+  state.aiFailed = false; /* retry: hide the fallback again while AI runs */
   const btn = $('bgRemoveBtn');
   btn.disabled = true;
   const photoAtStart = state.image;
   const rotationAtStart = state.rotation;
   try {
-    els.status.textContent = '🤖 AI মডেল লোড হচ্ছে… প্রথমবার ~80 MB ডাউনলোড হবে, পরে ক্যাশ থেকে চলবে। ছবি ফোনের বাইরে যাবে না।';
+    els.status.textContent = '🤖 AI মডেল লোড হচ্ছে… প্রথমবার ~80 MB ডাউনলোড হবে, পরে ক্যাশ থেকে চলবে। ছবি ফোনের বাইরে যাবে না। শেষ না হওয়া পর্যন্ত আসল ছবিটাই দেখাবে।';
     if (!aiModulePromise) aiModulePromise = import(AI_CDN);
     const mod = await aiModulePromise;
     const removeBackground = mod.removeBackground || (mod.default && mod.default.removeBackground) || mod.default;
-    const srcCanvas = drawRotated(3000); /* HD input (mask upscales to 4000px download); 3000 caps RAM on low-end phones */
-    const srcBlob = await canvasToBlob(srcCanvas, 'image/png');
+    const srcCanvas = drawRotated(2600); /* padded input ~3300px; ISNet works at 1024 internally, mask upscales for download */
+    const padded = padForAi(srcCanvas);
+    const srcBlob = await canvasToBlob(padded.canvas, 'image/png');
     let lastPct = -1;
     const outBlob = await removeBackground(srcBlob, {
       model: 'isnet_fp16', /* hair-edge quality, ~80 MB (quint8 is rougher) */
@@ -945,22 +1187,62 @@ async function runAiMask() {
       },
       output: { format: 'image/png', quality: 1, type: 'foreground' }
     });
-    if (state.image !== photoAtStart || state.rotation !== rotationAtStart) {
+    const stale = () =>
+      state.image !== photoAtStart || state.rotation !== rotationAtStart;
+    if (stale()) {
       els.status.textContent = '⚠️ ছবি বদলে গেছে — আবার AI বাটনে ট্যাপ করুন।';
       return false;
     }
     const cutout = await decodeImage(outBlob);
-    const mask = document.createElement('canvas');
-    mask.width = cutout.naturalWidth || cutout.width;
-    mask.height = cutout.naturalHeight || cutout.height;
-    mask.getContext('2d').drawImage(cutout, 0, 0);
+    const cw = cutout.naturalWidth || cutout.width;
+    const ch = cutout.naturalHeight || cutout.height;
+    /* Crop the padding back out; cap the mask at 1800px (ISNet alpha is
+       1024-native, and refineAiAlpha stays light on a 4 GB phone). */
+    const scale = Math.min(1, 1800 / Math.max(srcCanvas.width, srcCanvas.height));
+    const mw = Math.max(2, Math.round(srcCanvas.width * scale));
+    const mh = Math.max(2, Math.round(srcCanvas.height * scale));
+    const alphaCanvas = document.createElement('canvas');
+    alphaCanvas.width = mw; alphaCanvas.height = mh;
+    const actx = alphaCanvas.getContext('2d', { willReadFrequently: true });
+    actx.imageSmoothingEnabled = true;
+    actx.imageSmoothingQuality = 'high';
+    actx.drawImage(cutout,
+      padded.padX / padded.canvas.width * cw,
+      padded.padY / padded.canvas.height * ch,
+      srcCanvas.width / padded.canvas.width * cw,
+      srcCanvas.height / padded.canvas.height * ch,
+      0, 0, mw, mh);
     if (cutout.close) cutout.close();
+    const rgbCanvas = document.createElement('canvas');
+    rgbCanvas.width = mw; rgbCanvas.height = mh;
+    const rctx = rgbCanvas.getContext('2d', { willReadFrequently: true });
+    rctx.drawImage(srcCanvas, 0, 0, mw, mh);
+    const cutData = actx.getImageData(0, 0, mw, mh).data;
+    const alphaIn = new Uint8ClampedArray(mw * mh);
+    for (let p = 0; p < mw * mh; p++) alphaIn[p] = cutData[p * 4 + 3];
+    const refined = refineAiAlpha(
+      rctx.getImageData(0, 0, mw, mh).data, alphaIn, mw, mh, padded.sample);
+    const mask = document.createElement('canvas');
+    mask.width = mw; mask.height = mh;
+    const maskData = new ImageData(mw, mh);
+    for (let p = 0; p < mw * mh; p++) {
+      maskData.data[p * 4] = 255;
+      maskData.data[p * 4 + 1] = 255;
+      maskData.data[p * 4 + 2] = 255;
+      maskData.data[p * 4 + 3] = refined[p];
+    }
+    mask.getContext('2d').putImageData(maskData, 0, 0);
+    if (stale()) return false; /* never assign an old photo's mask */
     state.aiMask = mask;
     els.status.textContent = '✅ AI ব্যাকগ্রাউন্ড মুছে গেছে (HD, চুলের কিনারাসহ) — PNG ডাউনলোডে স্বচ্ছ থাকবে, প্রিসেটে এক ট্যাপে নতুন ব্যাকগ্রাউন্ড।';
     return true;
   } catch (err) {
     aiModulePromise = null; /* allow retry after a network failure */
-    els.status.textContent = '⚠️ AI মডেল লোড হয়নি (ইন্টারনেট লাগবে প্রথমবার) — আপাতত plain-background পদ্ধতিতে করা হয়েছে। আবার ট্যাপ করে চেষ্টা করুন।';
+    if (state.image !== photoAtStart || state.rotation !== rotationAtStart) {
+      return false; /* old run failing must not flip the new photo */
+    }
+    state.aiFailed = true; /* only now may the labelled fallback show */
+    els.status.textContent = '⚠️ AI মডেল লোড হয়নি (ইন্টারনেট লাগবে প্রথমবার) — আপাতত plain-background পদ্ধতিতে করা হয়েছে, মুখ/চুল সুরক্ষিত রেখে। আবার ট্যাপ করে চেষ্টা করুন।';
     return false;
   } finally {
     state.aiBusy = false;
@@ -981,7 +1263,7 @@ BG_PRESETS.forEach((preset) => {
     state.studio.bgMode = 'preset';
     state.studio.bgPreset = preset.id;
     syncStudioUI(); renderPreview();
-    if (await ensureAiMask()) {
+    if (await ensureAiMask(true)) {
       els.status.textContent = '✅ ব্যাকগ্রাউন্ড: ' + preset.bn + ' · AI cutout + one-tap background.';
     }
   });
@@ -990,7 +1272,7 @@ BG_PRESETS.forEach((preset) => {
 $('bgRemoveBtn').addEventListener('click', async () => {
   state.studio.bgMode = 'transparent';
   syncStudioUI(); renderPreview();
-  await ensureAiMask(); /* status + re-render handled inside */
+  await ensureAiMask(true); /* status + re-render handled inside */
 });
 $('bgNoneBtn').addEventListener('click', () => {
   state.studio.bgMode = 'none';
@@ -1156,6 +1438,7 @@ els.wrap.addEventListener('pointerup', (e) => {
   state.studio.pickMode = null;
   syncStudioUI();
   renderPreview();
+  if (state.studio.bgMode !== 'none' && !state.aiMask) ensureAiMask();
 });
 els.wrap.addEventListener('pointercancel', () => { drag = null; });
 
@@ -1178,7 +1461,9 @@ function saveCanvas(canvas, filename, format) {
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 4000);
     els.status.textContent = '✅ ডাউনলোড হয়ে গেছে · Downloaded ' + filename + ' (' +
-      out.width + '×' + out.height + ' px, ' + Math.max(1, Math.round(blob.size / 1024)) + ' KB)';
+      out.width + '×' + out.height + ' px, ' + Math.max(1, Math.round(blob.size / 1024)) + ' KB)' +
+      (state.aiFailed && state.studio.bgMode !== 'none'
+        ? ' — ⚠️ AI হয়নি, plain-background পদ্ধতিতে করা' : '');
   }, type, 0.92);
 }
 function withBusy(btnIds, build) {
